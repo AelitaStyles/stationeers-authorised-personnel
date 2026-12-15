@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ModMetadata
+	xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+>
+	<ModID />
+	<Name>Bureaucracy</Name>
+	<Author>Snowy</Author>
+	<Version>0.1.0</Version>
+	<Description>[h1]Bureaucracy[/h1]
+
+		Proper station security and administrative friction for Stationeers.
+
+		[h2]Features[/h2]
+		[list]
+		[*][b]MkII Access Cards:[/b] 6-digit ID codes formatted as Issuer-Badge (00-0000), optional in-game day expiry (silently fails when expired), and a procedural barcode printed on every card.
+		[*][b]Dual-Code Device Locks:[/b] Lock doors, lockers, and access-capable devices with separate Admin and User wildcard masks (e.g. 04-****, 04-12**, 04-1201).
+		[*][b]Security Printer Integration:[/b] Configure card IDs and expiry on the Security Printer (UI modal or IC10 logic), and feed existing MkII cards back in to re-encode them.
+		[*][b]Hacking Rig:[/b] Pair an Advanced Tablet (with IC10 chip), Cracking Cartridge, and Cracking Card to brute-force locks or clone held MkII cards.
+		[*][b]Optional Integrations:[/b] Extends Delightful Diegetics' Access Controller screen and Modular Consoles Reloaded's Card Reader when installed.
+		[/list]
+
+		[h2]Requirements[/h2]
+		Requires [url=https://github.com/StationeersLaunchPad/StationeersLaunchPad]StationeersLaunchPad[/url] (and BepInEx). Subscribing on Steam alone will not load this mod.
+
+		[h2]Bug Reports &amp; Contributions[/h2]
+		Source, bug reports, and pull requests are on GitHub.
+
+		[b]AI Disclosure:[/b] Designed and tested by me with human-made assets; AI is only used for C# coding assistance and every line is reviewed. If it breaks, yell at me and I'll fix it.
+	</Description>
+	<ChangeLog>
+		[h3]Version 0.1.0:[/h3]
+		[list]
+		[*]Initial release: MkII Access Cards, dual Admin/User wildcard locks, Security Printer configuration and card re-encoding, Advanced Tablet cracking/cloning rig, and optional Delightful Diegetics + Modular Consoles integration.
+		[/list]
+	</ChangeLog>
+	<Tags>
+		<Tag>Mod</Tag>
+	</Tags>
+	<Dependencies />
+	<LoadBefore />
+	<LoadAfter />
+</ModMetadata>
