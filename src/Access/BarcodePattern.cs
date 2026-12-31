@@ -1,66 +1,51 @@
 // Copyright (c) 2026 Aelita Styles
 // SPDX-License-Identifier: MIT
 
-namespace Bureaucracy.Access;
+namespace AuthorisedPersonnel.Access;
 
 /// <summary>
-/// Pure deterministic 1D barcode module encoder for a six-digit <see cref="AccessCode"/>.
-/// Produces a 53-module bar sequence: start guard (3), two issuer digits (14),
-/// centre guard (5), four badge digits (28), and end guard (3).
+/// Pure deterministic 20-bar Pharmacode encoder/decoder supporting six-digit
+/// <see cref="AccessCode"/> values from <c>000000</c> to <c>999999</c>.
+/// Each bar is either narrow (<c>false</c>, bit 0) or wide (<c>true</c>, bit 1),
+/// encoding <c>code.Value + 1</c> from MSB (bit 19) to LSB (bit 0).
 /// </summary>
 public static class BarcodePattern {
-	/// <summary>Total number of binary modules in an encoded barcode.</summary>
-	public const int ModuleCount = 3 + 14 + 5 + 28 + 3;
-
-	// Standard EAN-style 7-module L-code patterns for digits 0..9 (each has 2 bars and 2 spaces).
-	private static readonly string[] DigitPatterns = {
-		"0001101", // 0
-		"0011001", // 1
-		"0010011", // 2
-		"0111101", // 3
-		"0100011", // 4
-		"0110001", // 5
-		"0101111", // 6
-		"0111011", // 7
-		"0110111", // 8
-		"0001011"  // 9
-	};
+	/// <summary>Fixed number of Pharmacode bars (20 bits covers 0..1,048,575).</summary>
+	public const int BarCount = 20;
 
 	/// <summary>
-	/// Encodes <paramref name="code"/> into a <see cref="ModuleCount"/>-length boolean array
-	/// where <c>true</c> is a dark bar and <c>false</c> is a light space.
+	/// Encodes <paramref name="code"/> into a <see cref="BarCount"/>-length boolean array
+	/// where <c>false</c> is a narrow bar and <c>true</c> is a wide bar.
 	/// </summary>
 	public static bool[] Encode(AccessCode code) {
-		bool[] modules = new bool[ModuleCount];
-		int pos = 0;
+		bool[] bars = new bool[BarCount];
+		int encoded = code.IsValid ? code.Value + 1 : 1;
 
-		// Start guard: 101
-		WriteBits(modules, ref pos, "101");
+		for (int i = 0; i < BarCount; i++) {
+			int bitIndex = (BarCount - 1) - i;
+			bars[i] = ((encoded >> bitIndex) & 1) != 0;
+		}
 
-		string digits = code.IsValid ? code.ToCompactString() : "000000";
-
-		// Issuer (2 digits)
-		WriteBits(modules, ref pos, DigitPatterns[digits[0] - '0']);
-		WriteBits(modules, ref pos, DigitPatterns[digits[1] - '0']);
-
-		// Centre guard separating issuer and badge: 01010
-		WriteBits(modules, ref pos, "01010");
-
-		// Badge (4 digits)
-		WriteBits(modules, ref pos, DigitPatterns[digits[2] - '0']);
-		WriteBits(modules, ref pos, DigitPatterns[digits[3] - '0']);
-		WriteBits(modules, ref pos, DigitPatterns[digits[4] - '0']);
-		WriteBits(modules, ref pos, DigitPatterns[digits[5] - '0']);
-
-		// End guard: 101
-		WriteBits(modules, ref pos, "101");
-
-		return modules;
+		return bars;
 	}
 
-	private static void WriteBits(bool[] target, ref int pos, string bits) {
-		for (int i = 0; i < bits.Length; i++) {
-			target[pos++] = bits[i] == '1';
+	/// <summary>
+	/// Decodes a <see cref="BarCount"/>-length Pharmacode bar array back into an <see cref="AccessCode"/>,
+	/// or <see cref="AccessCode.None"/> if invalid or out of range.
+	/// </summary>
+	public static AccessCode Decode(bool[] bars) {
+		if (bars == null || bars.Length != BarCount) {
+			return AccessCode.None;
 		}
+
+		int encoded = 0;
+		for (int i = 0; i < BarCount; i++) {
+			encoded = (encoded << 1) | (bars[i] ? 1 : 0);
+		}
+
+		int value = encoded - 1;
+		return value >= AccessCode.MinValue && value <= AccessCode.MaxValue
+			? new AccessCode(value)
+			: AccessCode.None;
 	}
 }

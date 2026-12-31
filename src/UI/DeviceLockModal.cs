@@ -1,19 +1,16 @@
 // Copyright (c) 2026 Aelita Styles
 // SPDX-License-Identifier: MIT
 
-using System.Collections.Generic;
 using Assets.Scripts;
 using Assets.Scripts.Objects;
 using Assets.Scripts.Objects.Entities;
-using Bureaucracy.Access;
-using Bureaucracy.Networking;
+using AuthorisedPersonnel.Access;
+using AuthorisedPersonnel.Networking;
 using Stationeers.ModKit;
+using Stationeers.ScreenKit;
 using Stationeers.UiKit;
-using TMPro;
-using UnityEngine;
-using UnityEngine.UI;
 
-namespace Bureaucracy.UI;
+namespace AuthorisedPersonnel.UI;
 
 /// <summary>
 /// UIKit modal for viewing and editing a device's dual-code MkII lock
@@ -22,29 +19,22 @@ namespace Bureaucracy.UI;
 /// </summary>
 public sealed class DeviceLockModal : ModalWindowBase {
 	private static readonly SingletonModalHost<DeviceLockModal> Host =
-		new("Bureaucracy_DeviceLockModalHost");
+		new("AuthorisedPersonnel_DeviceLockModalHost");
 
-	private GameObject _modalRoot;
-	private bool _uiBuilt;
-	private TextMeshProUGUI _titleLabel;
-	private TextMeshProUGUI _subtitleLabel;
-	private TMP_InputField _adminInput;
-	private TMP_InputField _userInput;
-	private TextMeshProUGUI _statusLabel;
-	private Button _useCardButton;
-	private Button _useIssuerButton;
-	private Button _saveButton;
-	private Button _clearButton;
-
+	private DeviceLockModalView _view;
 	private Thing _target;
 	private Human _actor;
+	private DeviceLockModalLabels _labels = DeviceLockModalLabels.Default;
 
 	/// <inheritdoc />
-	protected override string InputStateKey => "Bureaucracy_DeviceLockModal";
+	protected override string InputStateKey => "AuthorisedPersonnel_DeviceLockModal";
 
-	/// <summary>Opens the dual-code lock editor for <paramref name="target"/>.</summary>
-	public static void Show(Thing target, Human actor) {
-		if (GameManager.IsBatchMode || !target.IsAlive() || !target.HasAccessState) {
+	/// <summary>Opens the dual-code lock editor for <paramref name="target"/> using default device labels.</summary>
+	public static void Show(Thing target, Human actor) => Show(target, actor, DeviceLockModalLabels.Default);
+
+	/// <summary>Opens the dual-code lock editor for <paramref name="target"/> with custom <paramref name="labels"/>.</summary>
+	public static void Show(Thing target, Human actor, DeviceLockModalLabels labels) {
+		if (GameManager.IsBatchMode || !DeviceLockRegistry.SupportsMkIIRule(target)) {
 			return;
 		}
 
@@ -52,11 +42,12 @@ public sealed class DeviceLockModal : ModalWindowBase {
 		if (instance == null) {
 			return;
 		}
-		if (!instance._uiBuilt) {
-			instance.BuildUi();
-			instance._uiBuilt = true;
-		}
-		instance.OpenFor(target, actor);
+		instance._view ??= new DeviceLockModalView(
+			instance.CloseModal,
+			instance.ClearAndClose,
+			instance.SaveAndClose
+		);
+		instance.OpenFor(target, actor, labels);
 	}
 
 	/// <summary>Destroys the singleton modal on shutdown or world teardown.</summary>
@@ -80,105 +71,54 @@ public sealed class DeviceLockModal : ModalWindowBase {
 	/// <inheritdoc />
 	protected override void OnDestroy() {
 		base.OnDestroy();
-		if (_modalRoot != null) {
-			Destroy(_modalRoot);
-			_modalRoot = null;
-		}
+		_view?.Destroy();
+		_view = null;
 		Host.NotifyDestroyed(this);
 	}
 
-	private void BuildUi() {
-		(_modalRoot, RectTransform content) = ModalBuilder.Create("BureaucracyDeviceLockModal", 520f, 400f, autoFitHeight: true);
-
-		_titleLabel = ModalBuilder.CreateHeader(content, "MKII DEVICE ACCESS");
-
-		_subtitleLabel = UiPrimitives.CreateLabel(content, "Use 6 digits or * wildcards (e.g. 04-12**, 01-0001, or blank).", 12f, UiTheme.TextMuted);
-		UiPrimitives.SetFixedHeight(_subtitleLabel.gameObject.AddComponent<LayoutElement>(), 20f, flexibleWidth: 1f);
-
-		ModalBuilder.CreateSectionHeader(content, "Admin Mask (Operate + Edit Lock)");
-		_adminInput = InputFieldBuilder.Create(content, "NONE (e.g. 01-00**)", characterLimit: 8, height: 38f);
-
-		ModalBuilder.CreateSectionHeader(content, "User Mask (Operate Only)");
-		_userInput = InputFieldBuilder.Create(content, "NONE (e.g. 04-1***)", characterLimit: 8, height: 38f);
-
-		// Quick helpers row
-		GameObject helperRow = ModalBuilder.CreateRow(content, "HelperRow", height: 32f, spacing: 6f);
-		_useCardButton = ButtonBuilder.Create(helperRow.transform, "Use Held Card (Admin)", () => FillFromHeldCard(isAdmin: true, issuerWildcard: false), height: 30f);
-		_useIssuerButton = ButtonBuilder.Create(helperRow.transform, "Use Held Issuer (User)", () => FillFromHeldCard(isAdmin: false, issuerWildcard: true), height: 30f);
-
-		_statusLabel = UiPrimitives.CreateLabel(content, string.Empty, 12f, UiTheme.TextMuted);
-		UiPrimitives.SetFixedHeight(_statusLabel.gameObject.AddComponent<LayoutElement>(), 22f, flexibleWidth: 1f);
-
-		// Footer buttons
-		GameObject footer = ModalBuilder.CreateRow(content, "FooterRow", height: 38f, spacing: 8f);
-		ButtonBuilder.Create(footer.transform, "Cancel", CloseModal, height: 36f);
-		_clearButton = ButtonBuilder.Create(footer.transform, "Unlock", ClearAndClose, height: 36f);
-		_saveButton = ButtonBuilder.Create(footer.transform, "Apply", SaveAndClose, height: 36f, style: ButtonStyle.Primary);
-
-		_modalRoot.SetActive(false);
-	}
-
-	private void OpenFor(Thing target, Human actor) {
+	/// <summary>Populates the modal with <paramref name="target"/>'s current masks and enforces Admin edit permissions.</summary>
+	private void OpenFor(Thing target, Human actor, DeviceLockModalLabels labels) {
 		_target = target;
 		_actor = actor;
+		_labels = labels;
 
 		DeviceAccessRule rule = DeviceLockRegistry.GetRule(target);
 		bool canAdmin = DeviceLockRegistry.CanAdminister(target, actor);
 
-		_titleLabel.text = $"MKII ACCESS: {target.DisplayName.ToUpperInvariant()}";
-		_adminInput.text = rule.AdminMask.IsSet ? rule.AdminMask.ToString() : string.Empty;
-		_userInput.text = rule.UserMask.IsSet ? rule.UserMask.ToString() : string.Empty;
-
-		_adminInput.interactable = canAdmin;
-		_userInput.interactable = canAdmin;
-		_useCardButton.interactable = canAdmin;
-		_useIssuerButton.interactable = canAdmin;
-		_saveButton.interactable = canAdmin;
-		_clearButton.interactable = canAdmin && rule.HasLock;
+		_view.Populate(
+			target.DisplayName ?? string.Empty,
+			rule.AdminMask.IsSet ? rule.AdminMask.ToString() : string.Empty,
+			rule.UserMask.IsSet ? rule.UserMask.ToString() : string.Empty,
+			canAdmin,
+			rule.HasLock,
+			labels
+		);
 
 		if (!canAdmin) {
-			_statusLabel.text = "Access denied: Admin MkII card required.";
-			_statusLabel.color = UiTheme.TextDanger;
+			_view.SetStatus("Admin required.", UiTheme.TextDanger);
 		} else {
-			_statusLabel.text = rule.HasLock ? "Authorised to edit lock." : "Unlocked. Set an Admin or User mask.";
-			_statusLabel.color = UiTheme.TextMuted;
+			_view.SetStatus(string.Empty, UiTheme.TextMuted);
 		}
 
-		_modalRoot.SetActive(true);
+		_view.SetVisible(true, focusAdmin: canAdmin);
 		AcquireModalInput();
-		if (canAdmin) {
-			_adminInput.ActivateInputField();
-		}
 	}
 
-	private void FillFromHeldCard(bool isAdmin, bool issuerWildcard) {
-		if (!_actor.IsAlive()) {
-			return;
-		}
-		List<AccessCode> codes = DeviceLockRegistry.CollectValidCodes(_actor);
-		if (codes.Count == 0) {
-			_statusLabel.text = "No valid MkII card held or in Uniform.";
-			_statusLabel.color = UiTheme.TextWarning;
-			return;
-		}
-		AccessCode first = codes[0];
-		AccessMask mask = issuerWildcard ? AccessMask.FromIssuer(first.Issuer) : AccessMask.FromCode(first);
-		if (isAdmin) {
-			_adminInput.text = mask.ToString();
-		} else {
-			_userInput.text = mask.ToString();
-		}
-	}
-
+	/// <summary>Clears both masks on the target device if the actor has Admin permission.</summary>
 	private void ClearAndClose() {
 		if (!_target.IsAlive()) {
 			CloseModal();
 			return;
 		}
-		BureaucracyNetwork.RequestSetDeviceRule(_target, _actor, DeviceAccessRule.Unlocked);
+		if (!DeviceLockRegistry.CanAdminister(_target, _actor)) {
+			_view.SetStatus("Admin required.", UiTheme.TextDanger);
+			return;
+		}
+		AuthorisedPersonnelNetwork.RequestSetDeviceRule(_target, _actor, DeviceAccessRule.Unlocked);
 		CloseModal();
 	}
 
+	/// <summary>Validates Admin and User mask inputs and submits the updated rule to the simulation host.</summary>
 	private void SaveAndClose() {
 		if (!_target.IsAlive()) {
 			CloseModal();
@@ -186,25 +126,22 @@ public sealed class DeviceLockModal : ModalWindowBase {
 		}
 
 		if (!DeviceLockRegistry.CanAdminister(_target, _actor)) {
-			_statusLabel.text = "Access denied: Admin MkII card required.";
-			_statusLabel.color = UiTheme.TextDanger;
+			_view.SetStatus("Admin required.", UiTheme.TextDanger);
 			return;
 		}
 
-		if (!AccessMask.TryParse(_adminInput.text, out AccessMask adminMask)) {
-			_statusLabel.text = "Invalid Admin mask. Use 6 digits or * (e.g. 01-00**).";
-			_statusLabel.color = UiTheme.TextDanger;
+		if (!AccessMask.TryParse(_view.AdminMaskText, out AccessMask adminMask)) {
+			_view.SetStatus("Invalid Admin mask.", UiTheme.TextDanger);
 			return;
 		}
 
-		if (!AccessMask.TryParse(_userInput.text, out AccessMask userMask)) {
-			_statusLabel.text = "Invalid User mask. Use 6 digits or * (e.g. 04-1***).";
-			_statusLabel.color = UiTheme.TextDanger;
+		if (!AccessMask.TryParse(_view.UserMaskText, out AccessMask userMask)) {
+			_view.SetStatus($"Invalid {_labels.SecondaryName} mask.", UiTheme.TextDanger);
 			return;
 		}
 
 		DeviceAccessRule rule = new(adminMask, userMask);
-		BureaucracyNetwork.RequestSetDeviceRule(_target, _actor, rule);
+		AuthorisedPersonnelNetwork.RequestSetDeviceRule(_target, _actor, rule);
 		CloseModal();
 	}
 
@@ -212,9 +149,7 @@ public sealed class DeviceLockModal : ModalWindowBase {
 	public override void CloseModal() {
 		_target = null;
 		_actor = null;
-		if (_modalRoot != null) {
-			_modalRoot.SetActive(false);
-		}
+		_view?.SetVisible(false);
 		ReleaseModalInput();
 	}
 }

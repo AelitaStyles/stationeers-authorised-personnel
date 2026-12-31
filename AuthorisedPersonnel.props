@@ -1,0 +1,11 @@
+<?xml version="1.0" ?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+	<PropertyGroup>
+		<ModID>authorised-personnel</ModID>
+		<AssemblyName>AuthorisedPersonnel</AssemblyName>
+		<Description>MkII ID Access Cards, wildcard security locks, card expiry, and tablet hacking rigs for Stationeers.</Description>
+
+		<!-- Optional: Set this if it's not found automatically or you want to force a specific Stationeers directory -->
+		<StationeersDirectory></StationeersDirectory>
+	</PropertyGroup>
+</Project>

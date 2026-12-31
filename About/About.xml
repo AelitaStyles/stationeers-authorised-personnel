@@ -3,37 +3,50 @@
 	xmlns:xsd="http://www.w3.org/2001/XMLSchema"
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 >
-	<ModID />
-	<Name>Bureaucracy</Name>
+	<ModID>stationeers-authorised-personnel</ModID>
+	<Name>Authorised Personnel</Name>
 	<Author>Snowy</Author>
-	<Version>0.1.0</Version>
-	<Description>[h1]Bureaucracy[/h1]
+	<Version>1.0.0</Version>
+	<Description>[h1]Authorised Personnel[/h1]
 
-		Proper station security and administrative friction for Stationeers.
+		Adds programmable access cards, wildcard device locks, security gear and restraints, contraband X-ray checkpoints, ODA territory claims, and faction traders to Stationeers. Works in singleplayer and multiplayer.
 
 		[h2]Features[/h2]
 		[list]
-		[*][b]MkII Access Cards:[/b] 6-digit ID codes formatted as Issuer-Badge (00-0000), optional in-game day expiry (silently fails when expired), and a procedural barcode printed on every card.
-		[*][b]Dual-Code Device Locks:[/b] Lock doors, lockers, and access-capable devices with separate Admin and User wildcard masks (e.g. 04-****, 04-12**, 04-1201).
-		[*][b]Security Printer Integration:[/b] Configure card IDs and expiry on the Security Printer (UI modal or IC10 logic), and feed existing MkII cards back in to re-encode them.
-		[*][b]Hacking Rig:[/b] Pair an Advanced Tablet (with IC10 chip), Cracking Cartridge, and Cracking Card to brute-force locks or clone held MkII cards.
-		[*][b]Optional Integrations:[/b] Extends Delightful Diegetics' Access Controller screen and Modular Consoles Reloaded's Card Reader when installed.
+		[*][b]MkII Access Cards &amp; Wildcard Locks:[/b] Issue six-digit Issuer-Badge cards with optional day expiry and custom paint, and set separate Admin and User wildcard locks on doors and access-capable devices. Unlocked devices continue to accept vanilla colour cards.
+		[*][b]Security Printer &amp; ID Cracker:[/b] Configure badge IDs, expiry, and auto-increment directly on the Security Printer (or via IC10), and feed existing MkII cards back in to re-encode them without extra ingots. Fit an Advanced Tablet with an IC10, Cartridge (ID Cracker), and a Cracking Card to brute-force MkII locks or clone held badges.
+		[*][b]Security Gear, Restraints &amp; Armour:[/b] Equips security teams with a melee Security Baton, a battery-powered Taser (with 5-shot cartridges, rear charge display, water shorts, gas ignition, and Droid drain), a semi-auto Security Pistol (with grazing ricochets, suit/glass/pipe hazards, gas ignition, and low-G recoil), and Handcuffs for detaining, escorting, and frisking suspects. Moves Marine armour to the Security Printer and adds Black Marine and Security variants.
+		[*][b]Contraband Scanners &amp; Checkpoints:[/b] Wall-mounted Security Scanners X-ray every slot and container carried in front of them with customisable category filters. Pair them with Security Scanner Control boards or wall controllers to interlock Entry and Exit checkpoint doors, and manage logs, filters, and MkII exemptions remotely from a Security Scanner Monitor console.
+		[*][b]Area Claims &amp; Room Rentals:[/b] Place Claim Flags and run Motherboard (Claim) in a Computer linked to a Satellite Dish aimed at the ODA Relay to protect bases against outsider building, dismantling, mining, weapons, explosives, and ID cracking. Supports crew rosters, sealed room subclaims, derelict salvage, mutual contests, and admin server claims.
+		[*][b]Traders &amp; Firmware Progression:[/b] Hail CHAC Security (carry a Security Licence to buy restricted gear, armour, scanners, explosives, and verified firmware) or the Unregistered Vessel (for marked-up gear, hacking tools, contraband music machines, and bootleg firmware).
 		[/list]
+
+		[h2]Optional Mod Support[/h2]
+		[list]
+		[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3856485820]Delightful Diegetics[/url]:[/b] Adds a diegetic Access Controller MkII screen, door access checks, checkpoint door panels, inline Security Printer badge encoding, a Labeller claim picker, and printer firmware flashing screens.
+		[*][b]Cozy Living:[/b] Shares Unregistered Vessel stock, detects contraband entertainment gear on Security Scanners, and unifies Contraband Firmware Disk unlocks.
+		[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3847450807]Signage[/url]:[/b] Custom banner colours and artwork on Claim Flags.
+		[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3755414853]Modular Consoles Reloaded[/url] &amp; [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3856386266]More Large Consoles[/url]:[/b] Outputs MkII card IDs on console card readers and adapts Security Scanner consoles to 1x2 and 2x1 displays.
+		[/list]
+
+		[h2]Configuration[/h2]
+		Progression toggles (Security Printer firmware, Security-only explosives, contraband music machines) and claim rules can be adjusted in StationeersLaunchPad's mod config menu, with server admin controls via the [i]claim[/i] console command. See the in-game Stationpedia guides for full setup details.
 
 		[h2]Requirements[/h2]
 		Requires [url=https://github.com/StationeersLaunchPad/StationeersLaunchPad]StationeersLaunchPad[/url] (and BepInEx). Subscribing on Steam alone will not load this mod.
 
 		[h2]Bug Reports &amp; Contributions[/h2]
-		Source, bug reports, and pull requests are on GitHub.
+		Source, bug reports, and pull requests live on [url=https://github.com/AelitaStyles/stationeers-authorised-personnel]GitHub[/url].
 
 		[b]AI Disclosure:[/b] Designed and tested by me with human-made assets; AI is only used for C# coding assistance and every line is reviewed. If it breaks, yell at me and I'll fix it.
 	</Description>
 	<ChangeLog>
-		[h3]Version 0.1.0:[/h3]
+		[h3]Version 1.0.0:[/h3]
 		[list]
-		[*]Initial release: MkII Access Cards, dual Admin/User wildcard locks, Security Printer configuration and card re-encoding, Advanced Tablet cracking/cloning rig, and optional Delightful Diegetics + Modular Consoles integration.
+		[*]Initial release
 		[/list]
 	</ChangeLog>
+	<WorkshopHandle>3867569912</WorkshopHandle>
 	<Tags>
 		<Tag>Mod</Tag>
 	</Tags>

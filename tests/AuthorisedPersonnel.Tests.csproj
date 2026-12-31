@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Copyright (c) 2026 Aelita Styles
+  SPDX-License-Identifier: MIT
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+	<Import Project="../../stationeers-testkit/StationeersTestKit.props" />
+
+	<ItemGroup>
+		<Compile Include="../src/Access/AccessCode.cs" Link="Source/AccessCode.cs" />
+		<Compile Include="../src/Access/AccessMask.cs" Link="Source/AccessMask.cs" />
+		<Compile Include="../src/Access/DeviceAccessRule.cs" Link="Source/DeviceAccessRule.cs" />
+		<Compile Include="../src/Access/BarcodePattern.cs" Link="Source/BarcodePattern.cs" />
+		<Compile Include="../src/Api/ContrabandCategories.cs" Link="Source/ContrabandCategories.cs" />
+		<Compile Include="../src/Api/FriskConcealment.cs" Link="Source/FriskConcealment.cs" />
+		<Compile Include="../src/Claims/AreaClaimPolygon.cs" Link="Source/AreaClaimPolygon.cs" />
+		<Compile Include="../src/Claims/AreaClaimModels.cs" Link="Source/AreaClaimModels.cs" />
+		<Compile Include="../src/Claims/ClaimFlagPlacementMath.cs" Link="Source/ClaimFlagPlacementMath.cs" />
+		<Compile Include="../src/Claims/ClaimUiFormatting.cs" Link="Source/ClaimUiFormatting.cs" />
+		<Compile Include="../src/Printer/SecurityPrinterConfigStore.cs" Link="Source/SecurityPrinterConfigStore.cs" />
+		<Compile Include="../src/Printer/SecurityPrinterEncoderFormatter.cs" Link="Source/SecurityPrinterEncoderFormatter.cs" />
+		<Compile Include="../../stationeers-modkit/src/Storage/ThingStateStore.Pure.cs" Link="Source/ThingStateStore.Pure.cs" />
+		<Compile Include="../../stationeers-modkit/src/Storage/XmlSanitiser.cs" Link="Source/XmlSanitiser.cs" />
+		<Compile Include="../src/Claims/Polygon2D.cs" Link="Source/Polygon2D.cs" />
+	</ItemGroup>
+</Project>

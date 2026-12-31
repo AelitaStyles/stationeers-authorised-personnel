@@ -4,7 +4,7 @@
 using System;
 using System.Globalization;
 
-namespace Bureaucracy.Access;
+namespace AuthorisedPersonnel.Access;
 
 /// <summary>
 /// Six-digit MkII access card identifier split into a two-digit issuer prefix
@@ -96,6 +96,9 @@ public readonly struct AccessCode : IEquatable<AccessCode> {
 	/// <inheritdoc />
 	public override int GetHashCode() => Value;
 
+	/// <summary>Returns whether two access codes have the same packed value.</summary>
 	public static bool operator ==(AccessCode left, AccessCode right) => left.Equals(right);
+
+	/// <summary>Returns whether two access codes differ.</summary>
 	public static bool operator !=(AccessCode left, AccessCode right) => !left.Equals(right);
 }

@@ -3,8 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
-namespace Bureaucracy.Access;
+namespace AuthorisedPersonnel.Access;
 
 /// <summary>
 /// Dual-code access rule attached to a device: an optional <see cref="AdminMask"/>
@@ -43,15 +44,7 @@ public readonly struct DeviceAccessRule : IEquatable<DeviceAccessRule> {
 		if (!HasLock) {
 			return true;
 		}
-		if (codes == null) {
-			return false;
-		}
-		foreach (AccessCode code in codes) {
-			if (AdminMask.Matches(code) || UserMask.Matches(code)) {
-				return true;
-			}
-		}
-		return false;
+		return codes != null && codes.Any(CanOperate);
 	}
 
 	/// <summary>
@@ -75,15 +68,7 @@ public readonly struct DeviceAccessRule : IEquatable<DeviceAccessRule> {
 		if (!HasLock) {
 			return true;
 		}
-		if (codes == null) {
-			return false;
-		}
-		foreach (AccessCode code in codes) {
-			if (CanAdminister(code)) {
-				return true;
-			}
-		}
-		return false;
+		return codes != null && codes.Any(CanAdminister);
 	}
 
 	/// <inheritdoc />
@@ -99,6 +84,9 @@ public readonly struct DeviceAccessRule : IEquatable<DeviceAccessRule> {
 		}
 	}
 
+	/// <summary>Returns whether two access rules have identical Admin and User masks.</summary>
 	public static bool operator ==(DeviceAccessRule left, DeviceAccessRule right) => left.Equals(right);
+
+	/// <summary>Returns whether two access rules differ.</summary>
 	public static bool operator !=(DeviceAccessRule left, DeviceAccessRule right) => !left.Equals(right);
 }

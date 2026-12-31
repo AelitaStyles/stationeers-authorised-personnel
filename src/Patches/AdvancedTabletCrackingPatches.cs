@@ -3,10 +3,11 @@
 
 using Assets.Scripts.Objects.Items;
 using Assets.Scripts.Objects.Motherboards;
-using Bureaucracy.Items;
+using AuthorisedPersonnel.Items;
 using HarmonyLib;
+using Stationeers.ModKit;
 
-namespace Bureaucracy.Patches;
+namespace AuthorisedPersonnel.Patches;
 
 /// <summary>
 /// Exposes <see cref="CrackingCartridge"/> state on <see cref="AdvancedTablet"/>'s <c>db</c>
@@ -19,10 +20,11 @@ namespace Bureaucracy.Patches;
 /// </summary>
 [HarmonyPatch]
 internal static class AdvancedTabletCrackingPatches {
+	/// <summary>Marks <c>Setting</c>, <c>Ratio</c>, and <c>Mode</c> readable when a <see cref="CrackingCartridge"/> is inserted.</summary>
 	[HarmonyPatch(typeof(AdvancedTablet), nameof(AdvancedTablet.CanLogicRead))]
 	[HarmonyPostfix]
 	private static void AdvancedTablet_CanLogicRead_Postfix(AdvancedTablet __instance, LogicType logicType, ref bool __result) {
-		if (__instance?.Cartridge is not CrackingCartridge) {
+		if (!__instance.IsAlive() || __instance.Cartridge is not CrackingCartridge cracker || !cracker.IsAlive()) {
 			return;
 		}
 		if (logicType == LogicType.Setting || logicType == LogicType.Ratio || logicType == LogicType.Mode) {
@@ -30,18 +32,21 @@ internal static class AdvancedTabletCrackingPatches {
 		}
 	}
 
+	/// <summary>Returns the inserted <see cref="CrackingCartridge"/>'s match state, matched code, or cloned memory for IC10 reads.</summary>
 	[HarmonyPatch(typeof(AdvancedTablet), nameof(AdvancedTablet.GetLogicValue))]
 	[HarmonyPrefix]
 	private static bool AdvancedTablet_GetLogicValue_Prefix(AdvancedTablet __instance, LogicType logicType, ref double __result) {
-		if (__instance?.Cartridge is not CrackingCartridge cracker) {
+		if (!__instance.IsAlive() || __instance.Cartridge is not CrackingCartridge cracker || !cracker.IsAlive()) {
 			return true;
 		}
 
 		switch (logicType) {
 			case LogicType.Setting:
+				cracker.EvaluateForLogicRead();
 				__result = cracker.MatchState;
 				return false;
 			case LogicType.Ratio:
+				cracker.EvaluateForLogicRead();
 				__result = cracker.MatchedCode.IsValid ? cracker.MatchedCode.Value : -1;
 				return false;
 			case LogicType.Mode:

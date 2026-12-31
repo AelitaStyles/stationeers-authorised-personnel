@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Aelita Styles
 // SPDX-License-Identifier: MIT
 
+using System.Threading;
 using System.Xml.Serialization;
 using Assets.Scripts;
 using Assets.Scripts.Inventory;
@@ -8,15 +9,14 @@ using Assets.Scripts.Networking;
 using Assets.Scripts.Objects;
 using Assets.Scripts.Objects.Entities;
 using Assets.Scripts.Objects.Items;
-using Bureaucracy.Access;
-using Bureaucracy.Networking;
+using AuthorisedPersonnel.Access;
+using AuthorisedPersonnel.Claims;
+using AuthorisedPersonnel.Networking;
+using AuthorisedPersonnel.UI;
 using Stationeers.ModKit;
-using Stationeers.UiKit;
-using TMPro;
 using UnityEngine;
-using UnityEngine.UI;
 
-namespace Bureaucracy.Items;
+namespace AuthorisedPersonnel.Items;
 
 /// <summary>
 /// Save data for <see cref="CrackingCartridge"/> persisting its cloned card memory.
@@ -24,8 +24,9 @@ namespace Bureaucracy.Items;
 /// </summary>
 [XmlInclude(typeof(CrackingCartridgeSaveData))]
 public class CrackingCartridgeSaveData : DynamicThingSaveData {
+	/// <summary>Packed six-digit code stored in cartridge memory, or <c>-1</c> if empty.</summary>
 	[XmlElement]
-	public int ClonedCodeValue = -1;
+	public int ClonedCodeValue { get; set; } = -1;
 }
 
 /// <summary>
@@ -35,20 +36,20 @@ public class CrackingCartridgeSaveData : DynamicThingSaveData {
 /// </summary>
 public class CrackingCartridge : Cartridge {
 	private const float MaxProbeDistance = 3.5f;
+	private const float MaxServerProbeDistance = 4.5f;
 
 	private volatile int _clonedCodeValue = -1;
 	private volatile int _matchedCodeValue = -1;
 	private volatile int _lastTriedCodeValue = -1;
 	private volatile int _matchState; // 0 = none, 1 = user match, 2 = admin match
 	private volatile int _attemptsCount;
+	private volatile bool _matchBroadcastPending;
+	private volatile AccessCardCracker _cachedOffHandCracker;
+	private long _probeTargetId;
+	private long _lastSentProbeTargetId;
 	private string _statusMessage = "READY";
 
-	private GameObject _uiRoot;
-	private TextMeshProUGUI _targetLabel;
-	private TextMeshProUGUI _probeLabel;
-	private TextMeshProUGUI _matchLabel;
-	private TextMeshProUGUI _memoryLabel;
-	private TextMeshProUGUI _hintLabel;
+	private CrackingCartridgeScreenView _screenView;
 
 	/// <summary>Cloned six-digit code stored in cartridge memory.</summary>
 	public AccessCode ClonedCode => new(_clonedCodeValue);
@@ -67,10 +68,10 @@ public class CrackingCartridge : Cartridge {
 		get {
 			AccessCardMkII otherHandCard = FindOtherHandCard();
 			if (otherHandCard is AccessCardCracker) {
-				return ClonedCode.IsValid ? $"Write {ClonedCode} to Cracking Card" : "No Cloned Code in Memory";
+				return ClonedCode.IsValid ? $"Write {ClonedCode}" : string.Empty;
 			}
 			if (otherHandCard != null) {
-				return $"Clone MkII Card ({otherHandCard.CardCode})";
+				return $"Clone {otherHandCard.CardCode}";
 			}
 			return string.Empty;
 		}
@@ -79,54 +80,107 @@ public class CrackingCartridge : Cartridge {
 	/// <inheritdoc />
 	public override void Awake() {
 		base.Awake();
-		if (!GameManager.IsBatchMode) {
-			BuildScreenUi();
+		if (!GameManager.IsBatchMode && RectTransform != null) {
+			_screenView = new CrackingCartridgeScreenView(RectTransform);
+		}
+	}
+
+	/// <summary>Updates the server-authoritative probe target ID for IC10 evaluation.</summary>
+	internal void SetAuthoritativeProbeTarget(long targetId) {
+		long sanitised = targetId > 0 ? targetId : 0;
+		Interlocked.Exchange(ref _probeTargetId, sanitised);
+		if (sanitised <= 0) {
+			_matchState = 0;
+		}
+	}
+
+	/// <summary>
+	/// Thread-safe server-side match evaluation called when an <see cref="AdvancedTablet"/> IC10
+	/// reads <c>Setting</c> or <c>Ratio</c>. Uses only volatile/concurrent state and defers MP broadcasts to <see cref="Update"/>.
+	/// </summary>
+	internal void EvaluateForLogicRead() {
+		if (!GameManager.RunSimulation) {
+			return;
+		}
+		long targetId = Interlocked.Read(ref _probeTargetId);
+		EvaluateAgainstTargetId(targetId, _cachedOffHandCracker, allowDirectBroadcast: false);
+	}
+
+	/// <inheritdoc />
+	protected virtual void Update() {
+		if (!GameManager.RunSimulation) {
+			return;
+		}
+		AccessCardCracker offHandCracker = FindOtherHandCard() as AccessCardCracker;
+		_cachedOffHandCracker = offHandCracker;
+		RevalidateServerProbeTarget();
+		if (NetworkManager.IsServer && _matchBroadcastPending) {
+			_matchBroadcastPending = false;
+			if (offHandCracker.IsAlive()) {
+				AuthorisedPersonnelNetwork.BroadcastCardData(offHandCracker);
+			}
+			AuthorisedPersonnelNetwork.BroadcastCartridgeMemory(this);
+		}
+	}
+
+	/// <summary>Clears the server-side probe target if the tablet is unpowered, stowed, or the target moves out of range or becomes protected.</summary>
+	private void RevalidateServerProbeTarget() {
+		long targetId = Interlocked.Read(ref _probeTargetId);
+		if (targetId <= 0L) {
+			return;
+		}
+		Human holder = Tablet.IsAlive() ? Tablet.RootParentHuman : null;
+		if (!Tablet.IsAlive()
+			|| !Tablet.OnOff
+			|| !Tablet.Powered
+			|| !holder.IsAlive()
+			|| !ThingLifetime.TryFindAlive(targetId, out Thing target)
+			|| !target.HasAccessState
+			|| !DeviceLockRegistry.HasMkIILock(target)
+			|| !AreaClaimRegistry.CanCrackThing(target)
+			|| Vector3.Distance(holder.Position, target.Position) > MaxServerProbeDistance) {
+			Interlocked.Exchange(ref _probeTargetId, 0L);
+			_matchState = 0;
 		}
 	}
 
 	/// <inheritdoc />
 	public override void OnScreenUpdate() {
 		base.OnScreenUpdate();
-		EvaluateLiveProbe();
 
-		if (GameManager.IsBatchMode || _uiRoot == null) {
+		Thing target = GetAimedLockedTarget();
+		long targetId = target.IsAlive() ? target.ReferenceId : 0L;
+		AccessCardMkII otherHandCard = FindOtherHandCard();
+		_cachedOffHandCracker = otherHandCard as AccessCardCracker;
+		SyncProbeTarget(targetId);
+		EvaluateAgainstTargetId(targetId, _cachedOffHandCracker, allowDirectBroadcast: GameManager.RunSimulation);
+
+		if (GameManager.IsBatchMode || _screenView == null || !_screenView.IsReady) {
 			return;
 		}
 
-		Thing target = GetAimedLockedTarget();
-		AccessCardMkII otherCard = FindOtherHandCard();
+		string targetName = target.IsAlive() ? target.DisplayName ?? string.Empty : string.Empty;
+		_screenView.UpdateDisplay(
+			targetName,
+			otherHandCard,
+			_attemptsCount,
+			_matchState,
+			MatchedCode,
+			_statusMessage,
+			ClonedCode
+		);
+	}
 
-		_targetLabel.text = target.IsAlive() ? $"TGT: {target.DisplayName.ToUpperInvariant()}" : "TGT: NONE";
-
-		if (otherCard is AccessCardCracker cracker) {
-			_probeLabel.text = $"PROBE: {cracker.CardCode}  (#{_attemptsCount})";
-		} else if (otherCard != null) {
-			_probeLabel.text = $"HELD: {otherCard.CardCode} (READY TO CLONE)";
-		} else {
-			_probeLabel.text = "OFF-HAND: EMPTY";
+	/// <summary>Updates the server's probe target directly on the host or sends an edge-triggered target change from clients.</summary>
+	private void SyncProbeTarget(long targetId) {
+		if (GameManager.RunSimulation) {
+			Interlocked.Exchange(ref _probeTargetId, targetId);
+			return;
 		}
 
-		if (_matchState == 2) {
-			_matchLabel.text = $"ADMIN MATCH: {MatchedCode}";
-			_matchLabel.color = new Color(0.95f, 0.78f, 0.30f, 1f);
-		} else if (_matchState == 1) {
-			_matchLabel.text = $"USER MATCH: {MatchedCode}";
-			_matchLabel.color = new Color(0.35f, 0.92f, 0.55f, 1f);
-		} else {
-			_matchLabel.text = _statusMessage;
-			_matchLabel.color = UiTheme.TextMuted;
-		}
-
-		_memoryLabel.text = ClonedCode.IsValid ? $"MEM: {ClonedCode}" : "MEM: EMPTY";
-
-		if (otherCard is AccessCardCracker) {
-			_hintLabel.text = ClonedCode.IsValid
-				? "Scan to write MEM, or run IC10 on d4/d5 to crack."
-				: "Run IC10 on d4/d5 aimed at a MkII lock to crack.";
-		} else if (otherCard != null) {
-			_hintLabel.text = "Scan to clone held MkII card into MEM.";
-		} else {
-			_hintLabel.text = "Hold a MkII Card to clone, or Cracking Card to hack.";
+		if (targetId != _lastSentProbeTargetId) {
+			_lastSentProbeTargetId = targetId;
+			AuthorisedPersonnelNetwork.SendProbeTarget(ReferenceId, targetId);
 		}
 	}
 
@@ -136,11 +190,11 @@ public class CrackingCartridge : Cartridge {
 		AccessCardMkII otherCard = FindOtherHandCard();
 		if (otherCard is AccessCardCracker) {
 			if (ClonedCode.IsValid) {
-				BureaucracyNetwork.RequestCrackingAction(this, CrackingActionKind.WriteToCrackingCard, ClonedCode.Value);
+				AuthorisedPersonnelNetwork.RequestCrackingAction(this, CrackingActionKind.WriteToCrackingCard);
 				_statusMessage = $"WROTE {ClonedCode}";
 			}
 		} else if (otherCard != null && otherCard.CardCode.IsValid) {
-			BureaucracyNetwork.RequestCrackingAction(this, CrackingActionKind.CloneFromOtherHand);
+			AuthorisedPersonnelNetwork.RequestCrackingAction(this, CrackingActionKind.CloneFromOtherHand);
 			_statusMessage = $"CLONED {otherCard.CardCode}";
 		}
 	}
@@ -151,7 +205,7 @@ public class CrackingCartridge : Cartridge {
 	}
 
 	/// <summary>Executes clone/write/clear actions authoritatively on the simulation host.</summary>
-	internal void ExecuteActionAuthoritative(CrackingActionKind action, int codeOverride = -1) {
+	internal void ExecuteActionAuthoritative(CrackingActionKind action) {
 		if (!GameManager.RunSimulation) {
 			return;
 		}
@@ -159,49 +213,58 @@ public class CrackingCartridge : Cartridge {
 		AccessCardMkII otherCard = FindOtherHandCard();
 		switch (action) {
 			case CrackingActionKind.CloneFromOtherHand:
-				if (otherCard != null && otherCard is not AccessCardCracker && otherCard.CardCode.IsValid) {
-					_clonedCodeValue = otherCard.CardCode.Value;
-					_statusMessage = $"CLONED {ClonedCode}";
-					BureaucracyNetwork.BroadcastCartridgeMemory(this);
-				}
+				ExecuteCloneAction(otherCard);
 				break;
 
 			case CrackingActionKind.WriteToCrackingCard:
-				if (otherCard is AccessCardCracker cracker) {
-					AccessCode overrideCode = new(codeOverride);
-					AccessCode codeToWrite = overrideCode.IsValid ? overrideCode : ClonedCode;
-					if (codeToWrite.IsValid) {
-						if (_clonedCodeValue != codeToWrite.Value) {
-							_clonedCodeValue = codeToWrite.Value;
-							BureaucracyNetwork.BroadcastCartridgeMemory(this);
-						}
-						cracker.SetCardData(codeToWrite, expiryDay: 0, broadcast: true);
-						_statusMessage = $"WROTE {codeToWrite}";
-					}
-				}
+				ExecuteWriteAction(otherCard);
 				break;
 
 			case CrackingActionKind.ClearMemory:
-				_clonedCodeValue = -1;
-				_matchedCodeValue = -1;
-				_matchState = 0;
-				_attemptsCount = 0;
-				_statusMessage = "CLEARED";
-				BureaucracyNetwork.BroadcastCartridgeMemory(this);
+				ExecuteClearMemoryAction();
 				break;
 		}
 	}
 
-	/// <summary>Evaluates the currently held <see cref="AccessCardCracker"/> against the aimed MkII lock.</summary>
-	private void EvaluateLiveProbe() {
-		Thing target = GetAimedLockedTarget();
-		if (!target.IsAlive()) {
-			_matchState = 0;
+	/// <summary>Copies the valid code from an off-hand MkII card into cartridge memory.</summary>
+	private void ExecuteCloneAction(AccessCardMkII otherCard) {
+		if (otherCard == null || otherCard is AccessCardCracker || !otherCard.CardCode.IsValid) {
 			return;
 		}
 
-		AccessCardMkII otherCard = FindOtherHandCard();
-		if (otherCard is not AccessCardCracker cracker || !cracker.CardCode.IsValid) {
+		_clonedCodeValue = otherCard.CardCode.Value;
+		_statusMessage = $"CLONED {ClonedCode}";
+		AuthorisedPersonnelNetwork.BroadcastCartridgeMemory(this);
+	}
+
+	/// <summary>Writes the stored server-authoritative code onto an off-hand <see cref="AccessCardCracker"/>.</summary>
+	private void ExecuteWriteAction(AccessCardMkII otherCard) {
+		if (otherCard is not AccessCardCracker cracker) {
+			return;
+		}
+
+		AccessCode codeToWrite = ClonedCode;
+		if (!codeToWrite.IsValid) {
+			return;
+		}
+
+		cracker.SetCardData(codeToWrite, expiryDay: 0, broadcast: true);
+		_statusMessage = $"WROTE {codeToWrite}";
+	}
+
+	/// <summary>Resets stored memory, match state, and attempt counters.</summary>
+	private void ExecuteClearMemoryAction() {
+		_clonedCodeValue = -1;
+		_matchedCodeValue = -1;
+		_matchState = 0;
+		_attemptsCount = 0;
+		_statusMessage = "CLEARED";
+		AuthorisedPersonnelNetwork.BroadcastCartridgeMemory(this);
+	}
+
+	/// <summary>Evaluates <paramref name="cracker"/> against <paramref name="targetId"/> using only thread-safe state when off-thread.</summary>
+	private void EvaluateAgainstTargetId(long targetId, AccessCardCracker cracker, bool allowDirectBroadcast) {
+		if (targetId <= 0 || ReferenceEquals(cracker, null) || !cracker.CardCode.IsValid) {
 			_matchState = 0;
 			return;
 		}
@@ -212,26 +275,49 @@ public class CrackingCartridge : Cartridge {
 			_attemptsCount++;
 		}
 
-		DeviceAccessRule rule = DeviceLockRegistry.GetRule(target);
-		if (rule.AdminMask.Matches(candidate)) {
-			_matchState = 2;
-			_matchedCodeValue = candidate.Value;
-			_clonedCodeValue = candidate.Value;
-		} else if (rule.UserMask.Matches(candidate)) {
-			_matchState = 1;
-			_matchedCodeValue = candidate.Value;
-			_clonedCodeValue = candidate.Value;
-		} else {
+		DeviceAccessRule rule = DeviceLockRegistry.GetRule(targetId);
+		if (!rule.HasLock) {
 			_matchState = 0;
+			return;
+		}
+
+		int previousCloned = _clonedCodeValue;
+		_matchState = ComputeMatchLevel(rule, candidate);
+		if (_matchState > 0) {
+			_matchedCodeValue = candidate.Value;
+			_clonedCodeValue = candidate.Value;
+		}
+
+		if (_clonedCodeValue != previousCloned && NetworkManager.IsServer) {
+			NotifyServerMatch(cracker, allowDirectBroadcast);
 		}
 	}
 
+	/// <summary>Evaluates whether <paramref name="candidate"/> matches Admin (2), User (1), or neither (0) on <paramref name="rule"/>.</summary>
+	private static int ComputeMatchLevel(DeviceAccessRule rule, AccessCode candidate) {
+		if (rule.AdminMask.Matches(candidate)) {
+			return 2;
+		}
+		return rule.UserMask.Matches(candidate) ? 1 : 0;
+	}
+
+	/// <summary>Broadcasts a newly cracked match immediately on the main thread or defers it when called off-thread by IC10.</summary>
+	private void NotifyServerMatch(AccessCardCracker cracker, bool allowDirectBroadcast) {
+		if (allowDirectBroadcast) {
+			AuthorisedPersonnelNetwork.BroadcastCardData(cracker);
+			AuthorisedPersonnelNetwork.BroadcastCartridgeMemory(this);
+		} else {
+			_matchBroadcastPending = true;
+		}
+	}
+
+	/// <summary>Returns the aimed MkII-locked device within probe range, or <c>null</c>.</summary>
 	private Thing GetAimedLockedTarget() {
 		if (!RootParent.IsAlive() || !RootParent.HasAuthority) {
 			return null;
 		}
 		Thing cursor = CursorManager.CursorThing;
-		if (!cursor.IsAlive() || !cursor.HasAccessState || !DeviceLockRegistry.HasMkIILock(cursor)) {
+		if (!cursor.IsAlive() || !cursor.HasAccessState || !DeviceLockRegistry.HasMkIILock(cursor) || !AreaClaimRegistry.CanCrackThing(cursor)) {
 			return null;
 		}
 		if (Vector3.Distance(RootParent.Position, cursor.Position) > MaxProbeDistance) {
@@ -240,22 +326,25 @@ public class CrackingCartridge : Cartridge {
 		return cursor;
 	}
 
+	/// <summary>Returns a live <see cref="AccessCardMkII"/> held in the player's opposite hand, or <c>null</c>.</summary>
 	private AccessCardMkII FindOtherHandCard() {
-		Human holder = Tablet?.RootParentHuman;
+		Thing other = GetOppositeHandThing();
+		return other is AccessCardMkII card && card.IsAlive() ? card : null;
+	}
+
+	/// <summary>Returns the <see cref="Thing"/> held in the hand opposite this cartridge's tablet, or <c>null</c>.</summary>
+	private Thing GetOppositeHandThing() {
+		Human holder = Tablet.IsAlive() ? Tablet.RootParentHuman : null;
 		if (!holder.IsAlive()) {
 			return null;
 		}
 
 		Thing left = holder.LeftHandSlot?.Get();
 		Thing right = holder.RightHandSlot?.Get();
-
-		if (left == Tablet && right is AccessCardMkII rightCard) {
-			return rightCard;
+		if (left == Tablet) {
+			return right;
 		}
-		if (right == Tablet && left is AccessCardMkII leftCard) {
-			return leftCard;
-		}
-		return null;
+		return right == Tablet ? left : null;
 	}
 
 	/// <inheritdoc />
@@ -277,7 +366,8 @@ public class CrackingCartridge : Cartridge {
 	public override void DeserializeSave(ThingSaveData saveData) {
 		base.DeserializeSave(saveData);
 		if (saveData is CrackingCartridgeSaveData data) {
-			_clonedCodeValue = data.ClonedCodeValue;
+			AccessCode loaded = new(data.ClonedCodeValue);
+			_clonedCodeValue = loaded.IsValid ? loaded.Value : -1;
 		}
 	}
 
@@ -290,37 +380,7 @@ public class CrackingCartridge : Cartridge {
 	/// <inheritdoc />
 	public override void DeserializeOnJoin(RocketBinaryReader reader) {
 		base.DeserializeOnJoin(reader);
-		_clonedCodeValue = reader.ReadInt32();
-	}
-
-	private void BuildScreenUi() {
-		if (RectTransform == null) {
-			return;
-		}
-
-		TabletScreenHost.SoftHideChildren(RectTransform);
-
-		_uiRoot = UiPrimitives.CreateChild(RectTransform, "CrackingScreen", typeof(RectTransform), typeof(Image), typeof(VerticalLayoutGroup));
-		UiPrimitives.StretchFull(_uiRoot.GetComponent<RectTransform>());
-		_uiRoot.GetComponent<Image>().color = ScreenTheme.LcdBlack;
-		UiPrimitives.ConfigureVerticalLayout(_uiRoot.GetComponent<VerticalLayoutGroup>(), spacing: 8f, padding: new RectOffset(14, 14, 14, 14), expandHeight: false);
-
-		TextMeshProUGUI header = UiPrimitives.CreateLabel(_uiRoot.transform, "ID CRACKER v2", 18f, UiTheme.TextSuccess, FontStyles.Bold);
-		UiPrimitives.SetFixedHeight(header.gameObject.AddComponent<LayoutElement>(), 26f, flexibleWidth: 1f);
-
-		_targetLabel = UiPrimitives.CreateLabel(_uiRoot.transform, "TGT: NONE", 14f, ScreenTheme.TextPrimary, FontStyles.Bold);
-		UiPrimitives.SetFixedHeight(_targetLabel.gameObject.AddComponent<LayoutElement>(), 22f, flexibleWidth: 1f);
-
-		_probeLabel = UiPrimitives.CreateLabel(_uiRoot.transform, "OFF-HAND: EMPTY", 14f, ScreenTheme.TextPrimary);
-		UiPrimitives.SetFixedHeight(_probeLabel.gameObject.AddComponent<LayoutElement>(), 22f, flexibleWidth: 1f);
-
-		_matchLabel = UiPrimitives.CreateLabel(_uiRoot.transform, "READY", 16f, ScreenTheme.TextMuted, FontStyles.Bold);
-		UiPrimitives.SetFixedHeight(_matchLabel.gameObject.AddComponent<LayoutElement>(), 26f, flexibleWidth: 1f);
-
-		_memoryLabel = UiPrimitives.CreateLabel(_uiRoot.transform, "MEM: EMPTY", 14f, UiTheme.TextWarning, FontStyles.Bold);
-		UiPrimitives.SetFixedHeight(_memoryLabel.gameObject.AddComponent<LayoutElement>(), 22f, flexibleWidth: 1f);
-
-		_hintLabel = UiPrimitives.CreateLabel(_uiRoot.transform, string.Empty, 11.5f, ScreenTheme.TextMuted);
-		UiPrimitives.SetFixedHeight(_hintLabel.gameObject.AddComponent<LayoutElement>(), 38f, flexibleWidth: 1f);
+		AccessCode joined = new(reader.ReadInt32());
+		_clonedCodeValue = joined.IsValid ? joined.Value : -1;
 	}
 }

@@ -1,41 +1,40 @@
 // Copyright (c) 2026 Aelita Styles
 // SPDX-License-Identifier: MIT
 
+using System;
 using System.Globalization;
 using Assets.Scripts;
+using Assets.Scripts.Objects;
 using Assets.Scripts.Objects.Electrical;
 using Assets.Scripts.Objects.Entities;
-using Bureaucracy.Access;
-using Bureaucracy.Networking;
+using Assets.Scripts.Objects.Motherboards;
+using AuthorisedPersonnel.Access;
+using AuthorisedPersonnel.Networking;
 using Stationeers.ModKit;
+using Stationeers.ScreenKit;
 using Stationeers.UiKit;
-using TMPro;
 using UnityEngine;
-using UnityEngine.UI;
 
-namespace Bureaucracy.Printer;
+namespace AuthorisedPersonnel.Printer;
 
 /// <summary>
-/// UIKit modal for configuring the Issuer-Badge ID (<c>00-0000</c>), optional expiry day,
-/// and badge auto-increment on a <see cref="SecurityPrinter"/>.
+/// UIKit Badge Encoder modal for configuring a <see cref="SecurityPrinter"/>'s Issuer-Badge ID,
+/// validity duration, and badge auto-increment when Delightful Diegetics is absent or via Shift+Interact.
 /// </summary>
 internal sealed class SecurityPrinterConfigModal : ModalWindowBase {
 	private static readonly SingletonModalHost<SecurityPrinterConfigModal> Host =
-		new("Bureaucracy_SecurityPrinterConfigHost");
+		new("AuthorisedPersonnel_SecurityPrinterConfigHost");
+	private static readonly System.Random BadgeRng = new();
 
-	private GameObject _modalRoot;
-	private bool _uiBuilt;
-	private TMP_InputField _codeInput;
-	private TMP_InputField _expiryInput;
-	private TextMeshProUGUI _statusLabel;
-	private TextMeshProUGUI _autoIncLabel;
-	private bool _autoIncrement;
+	private SecurityPrinterConfigModalView _view;
 	private SecurityPrinter _printer;
+	private ValidityPreset _preset;
+	private bool _autoIncrement;
 
 	/// <inheritdoc />
-	protected override string InputStateKey => "Bureaucracy_SecurityPrinterConfig";
+	protected override string InputStateKey => "AuthorisedPersonnel_SecurityPrinterConfig";
 
-	/// <summary>Opens the configuration modal for <paramref name="printer"/>.</summary>
+	/// <summary>Opens the Badge Encoder modal for <paramref name="printer"/>.</summary>
 	public static void Show(SecurityPrinter printer) {
 		if (GameManager.IsBatchMode || !printer.IsAlive()) {
 			return;
@@ -45,10 +44,15 @@ internal sealed class SecurityPrinterConfigModal : ModalWindowBase {
 		if (instance == null) {
 			return;
 		}
-		if (!instance._uiBuilt) {
-			instance.BuildUi();
-			instance._uiBuilt = true;
-		}
+		instance._view ??= new SecurityPrinterConfigModalView(new BadgeEncoderModalCallbacks(
+			instance.RefreshPreview,
+			instance.StepBadge,
+			instance.RandomiseBadge,
+			instance.SelectPreset,
+			instance.SetAutoIncrement,
+			instance.CloseModal,
+			instance.SaveAndClose
+		));
 		instance.OpenFor(printer);
 	}
 
@@ -73,102 +77,123 @@ internal sealed class SecurityPrinterConfigModal : ModalWindowBase {
 	/// <inheritdoc />
 	protected override void OnDestroy() {
 		base.OnDestroy();
-		if (_modalRoot != null) {
-			Destroy(_modalRoot);
-			_modalRoot = null;
-		}
+		_view?.Destroy();
+		_view = null;
 		Host.NotifyDestroyed(this);
 	}
 
-	private void BuildUi() {
-		(_modalRoot, RectTransform content) = ModalBuilder.Create("SecurityPrinterConfigModal", 500f, 380f, autoFitHeight: true);
-
-		ModalBuilder.CreateHeader(content, "MKII ACCESS CARD CONFIG");
-		ModalBuilder.CreateSectionHeader(content, "ID Code (Issuer-Badge, e.g. 04-1337)");
-		_codeInput = InputFieldBuilder.Create(content, "00-0001", characterLimit: 8, height: 38f);
-
-		ModalBuilder.CreateSectionHeader(content, "Expiry Day (0 = Permanent)");
-		_expiryInput = InputFieldBuilder.Create(content, "0", characterLimit: 6, height: 38f);
-
-		// Quick expiry preset row
-		GameObject presetRow = ModalBuilder.CreateRow(content, "PresetRow", height: 32f, spacing: 6f);
-		ButtonBuilder.Create(presetRow.transform, "Never", () => SetExpiryOffset(0), height: 30f);
-		ButtonBuilder.Create(presetRow.transform, "+1 Day", () => SetExpiryOffset(1), height: 30f);
-		ButtonBuilder.Create(presetRow.transform, "+5 Days", () => SetExpiryOffset(5), height: 30f);
-		ButtonBuilder.Create(presetRow.transform, "+20 Days", () => SetExpiryOffset(20), height: 30f);
-
-		// Auto-increment toggle button
-		Button autoBtn = ButtonBuilder.Create(content, "Auto-Increment Badge: OFF", ToggleAutoIncrement, height: 32f);
-		_autoIncLabel = autoBtn.GetComponentInChildren<TextMeshProUGUI>();
-
-		_statusLabel = UiPrimitives.CreateLabel(content, string.Empty, 12f, UiTheme.TextMuted);
-		UiPrimitives.SetFixedHeight(_statusLabel.gameObject.AddComponent<LayoutElement>(), 22f, flexibleWidth: 1f);
-
-		// Footer buttons
-		GameObject footer = ModalBuilder.CreateRow(content, "FooterRow", height: 38f, spacing: 8f);
-		ButtonBuilder.Create(footer.transform, "Cancel", CloseModal, height: 36f);
-		ButtonBuilder.Create(footer.transform, "Save", SaveAndClose, height: 36f, style: ButtonStyle.Primary);
-
-		_modalRoot.SetActive(false);
+	/// <inheritdoc />
+	public override void CloseModal() {
+		_printer = null;
+		_view?.SetVisible(false);
+		ReleaseModalInput();
 	}
 
+	/// <summary>Loads <paramref name="printer"/>'s current configuration into the modal widgets and acquires input.</summary>
 	private void OpenFor(SecurityPrinter printer) {
 		_printer = printer;
+		int currentDay = (int)WorldManager.DaysPast;
 		SecurityPrinterCardConfig cfg = SecurityPrinterConfigStore.Get(printer.ReferenceId);
-		_codeInput.text = cfg.Code.ToString();
-		_expiryInput.text = cfg.ExpiryDay.ToString(CultureInfo.InvariantCulture);
+
+		_view.IssuerText = cfg.Code.Issuer.ToString("D2", CultureInfo.InvariantCulture);
+		_view.BadgeText = cfg.Code.Badge.ToString("D4", CultureInfo.InvariantCulture);
+
+		_preset = SecurityPrinterEncoderFormatter.DetectPreset(cfg.ExpiryDay, currentDay);
+		int initialDays = cfg.ExpiryDay > currentDay ? cfg.ExpiryDay - currentDay : 10;
+		_view.CustomDaysText = initialDays.ToString(CultureInfo.InvariantCulture);
+
 		_autoIncrement = cfg.AutoIncrementBadge;
-		RefreshAutoIncLabel();
-		_statusLabel.text = $"Current World Day: {WorldManager.DaysPast}";
-		_statusLabel.color = UiTheme.TextMuted;
+		_view.SetAutoIncrement(_autoIncrement);
+		_view.SetError(null);
 
-		_modalRoot.SetActive(true);
+		RefreshPreview();
+		_view.SetVisible(true, focusBadge: true);
 		AcquireModalInput();
-		_codeInput.ActivateInputField();
 	}
 
-	private void SetExpiryOffset(int daysFromNow) {
-		int target = daysFromNow > 0 ? (int)WorldManager.DaysPast + daysFromNow : 0;
-		_expiryInput.text = target.ToString(CultureInfo.InvariantCulture);
+	/// <summary>Adjusts the 4-digit badge field by <paramref name="delta"/> with wrap-around and refreshes the preview.</summary>
+	private void StepBadge(int delta) {
+		int issuer = ParseOrDefault(_view.IssuerText, 0, 99);
+		int badge = ParseOrDefault(_view.BadgeText, 0, 9999);
+		badge = SecurityPrinterEncoderFormatter.StepBadge(badge, delta);
+		_view.IssuerText = issuer.ToString("D2", CultureInfo.InvariantCulture);
+		_view.BadgeText = badge.ToString("D4", CultureInfo.InvariantCulture);
+		RefreshPreview();
 	}
 
-	private void ToggleAutoIncrement() {
-		_autoIncrement = !_autoIncrement;
-		RefreshAutoIncLabel();
+	/// <summary>Generates a random 4-digit badge number (<c>0001..9999</c>) and refreshes the preview.</summary>
+	private void RandomiseBadge() {
+		int badge = BadgeRng.Next(1, 10000);
+		_view.BadgeText = badge.ToString("D4", CultureInfo.InvariantCulture);
+		RefreshPreview();
 	}
 
-	private void RefreshAutoIncLabel() {
-		if (_autoIncLabel != null) {
-			_autoIncLabel.text = _autoIncrement ? "Auto-Increment Badge: ON" : "Auto-Increment Badge: OFF";
+	/// <summary>Switches the active validity preset tab and refreshes the preview.</summary>
+	private void SelectPreset(ValidityPreset preset) {
+		_preset = preset;
+		RefreshPreview();
+	}
+
+	/// <summary>Updates the auto-increment toggle state and refreshes the preview subtitle.</summary>
+	private void SetAutoIncrement(bool enabled) {
+		_autoIncrement = enabled;
+		RefreshPreview();
+	}
+
+	/// <summary>Recomputes the live formatted code, validity subtitle, and Pharmacode preview from current inputs.</summary>
+	private void RefreshPreview() {
+		int currentDay = (int)WorldManager.DaysPast;
+		bool codeOk = SecurityPrinterEncoderFormatter.TryParseParts(_view.IssuerText, _view.BadgeText, out AccessCode code);
+		bool expiryOk = TryResolveExpiryDay(currentDay, out int expiryDay);
+
+		string customHint = expiryOk && expiryDay > 0 ? $"days  (Day {expiryDay})" : "days";
+		_view.SetActivePreset(_preset, customHint);
+
+		string codeDisplay = codeOk ? code.ToString() : "-- ----";
+		string subtitle = expiryOk
+			? SecurityPrinterEncoderFormatter.FormatPreviewSubtitle(code, expiryDay, currentDay, _autoIncrement)
+			: "Invalid duration";
+
+		ColorSwatch whiteSwatch = GameManager.GetColorSwatch((int)ColorType.White);
+		Texture2D barcode = codeOk ? AccessBarcodeGenerator.GetOrCreate(code, whiteSwatch) : null;
+		_view.SetPreview(codeDisplay, subtitle, barcode);
+		_view.SetError(null);
+	}
+
+	/// <summary>Resolves the target expiry day from either the active preset or the custom relative-days input.</summary>
+	private bool TryResolveExpiryDay(int currentDay, out int expiryDay) {
+		if (_preset != ValidityPreset.Custom) {
+			expiryDay = SecurityPrinterEncoderFormatter.ComputeExpiryDay(_preset, currentDay);
+			return true;
 		}
+		string raw = (_view.CustomDaysText ?? string.Empty).Trim();
+		if (int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int days) && days > 0) {
+			expiryDay = currentDay + days;
+			return true;
+		}
+		expiryDay = 0;
+		return false;
 	}
 
+	/// <summary>Validates authorisation and input fields, submits the updated config, and closes the modal.</summary>
 	private void SaveAndClose() {
 		if (!_printer.IsAlive()) {
 			CloseModal();
 			return;
 		}
-
 		if (DeviceLockRegistry.HasMkIILock(_printer) && !DeviceLockRegistry.CanOperate(_printer, Human.LocalHuman)) {
-			_statusLabel.text = "Access denied: MkII card required.";
-			_statusLabel.color = UiTheme.TextDanger;
+			_view.SetError("Access denied.");
+			return;
+		}
+		if (!SecurityPrinterEncoderFormatter.TryParseParts(_view.IssuerText, _view.BadgeText, out AccessCode parsedCode)) {
+			_view.SetError("Invalid ID.");
 			return;
 		}
 
-		if (!AccessCode.TryParse(_codeInput.text, out AccessCode parsedCode)) {
-			_statusLabel.text = "Invalid ID code. Use 6 digits (e.g. 04-1337).";
-			_statusLabel.color = UiTheme.TextDanger;
+		int currentDay = (int)WorldManager.DaysPast;
+		if (!TryResolveExpiryDay(currentDay, out int expiryDay)) {
+			_view.SetError("Invalid duration.");
 			return;
-		}
-
-		int expiryDay = 0;
-		string expText = (_expiryInput.text ?? string.Empty).Trim();
-		if (!string.IsNullOrEmpty(expText)) {
-			if (!int.TryParse(expText, NumberStyles.Integer, CultureInfo.InvariantCulture, out expiryDay) || expiryDay < 0) {
-				_statusLabel.text = "Invalid expiry day. Use 0 for permanent or a positive day.";
-				_statusLabel.color = UiTheme.TextDanger;
-				return;
-			}
 		}
 
 		SecurityPrinterCardConfig next = new() {
@@ -176,16 +201,16 @@ internal sealed class SecurityPrinterConfigModal : ModalWindowBase {
 			ExpiryDay = expiryDay,
 			AutoIncrementBadge = _autoIncrement
 		};
-		BureaucracyNetwork.RequestSetPrinterConfig(_printer, next, Human.LocalHuman);
+		AuthorisedPersonnelNetwork.RequestSetPrinterConfig(_printer, next, Human.LocalHuman);
 		CloseModal();
 	}
 
-	/// <inheritdoc />
-	public override void CloseModal() {
-		_printer = null;
-		if (_modalRoot != null) {
-			_modalRoot.SetActive(false);
+	/// <summary>Parses a bounded integer from <paramref name="raw"/> or returns <paramref name="min"/> when invalid.</summary>
+	private static int ParseOrDefault(string raw, int min, int max) {
+		if (int.TryParse((raw ?? string.Empty).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int val)
+			&& val >= min && val <= max) {
+			return val;
 		}
-		ReleaseModalInput();
+		return min;
 	}
 }

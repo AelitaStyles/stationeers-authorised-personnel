@@ -1,16 +1,21 @@
 # Build outputs
 bin/
 obj/
+TestResults/
 
-# Dumped reference assets
+# Auto-generated version file
+VersionInfo.g.cs
+
+# Game-derived & licensed assets, dumps, and built outputs (not redistributed in source control)
 Assets/Raw/
+Assets/Source/*
+!Assets/Source/.gitkeep
+Assets/Build/*
+!Assets/Build/.gitkeep
 
 # Python bytecode
 __pycache__/
 *.pyc
-
-# Auto-generated version file
-VersionInfo.g.cs
 
 # NuGet
 packages/

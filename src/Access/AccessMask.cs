@@ -3,7 +3,7 @@
 
 using System;
 
-namespace Bureaucracy.Access;
+namespace AuthorisedPersonnel.Access;
 
 /// <summary>
 /// Six-position wildcard pattern (e.g. <c>04-****</c>, <c>04-12**</c>, <c>04-1201</c>)
@@ -19,6 +19,7 @@ public readonly struct AccessMask : IEquatable<AccessMask> {
 	/// <summary>Whether this mask is configured.</summary>
 	public bool IsSet => !string.IsNullOrEmpty(Pattern) && Pattern.Length == 6;
 
+	/// <summary>Constructs an <see cref="AccessMask"/> from an already-validated six-character pattern.</summary>
 	private AccessMask(string canonicalPattern) {
 		Pattern = canonicalPattern ?? string.Empty;
 	}
@@ -38,27 +39,43 @@ public readonly struct AccessMask : IEquatable<AccessMask> {
 			return true;
 		}
 
-		char[] chars = new char[6];
+		if (!TryExtractMaskChars(trimmed, out char[] chars)) {
+			return false;
+		}
+
+		mask = new AccessMask(new string(chars));
+		return true;
+	}
+
+	/// <summary>Extracts six canonical digit-or-wildcard characters from <paramref name="trimmed"/>.</summary>
+	private static bool TryExtractMaskChars(string trimmed, out char[] chars) {
+		chars = new char[6];
 		int count = 0;
 		for (int i = 0; i < trimmed.Length; i++) {
 			char c = trimmed[i];
 			if (c == '-' || c == ' ') {
 				continue;
 			}
-			bool isDigit = c >= '0' && c <= '9';
-			bool isWildcard = c == '*' || c == '?' || c == 'x' || c == 'X';
-			if ((!isDigit && !isWildcard) || count >= 6) {
+			if (count >= 6 || !TryNormaliseMaskChar(c, out char normalised)) {
 				return false;
 			}
-			chars[count++] = isWildcard ? '*' : c;
+			chars[count++] = normalised;
 		}
+		return count == 6;
+	}
 
-		if (count != 6) {
-			return false;
+	/// <summary>Normalises a single mask character to a digit or <c>*</c> wildcard.</summary>
+	private static bool TryNormaliseMaskChar(char c, out char normalised) {
+		if (c >= '0' && c <= '9') {
+			normalised = c;
+			return true;
 		}
-
-		mask = new AccessMask(new string(chars));
-		return true;
+		if (c == '*' || c == '?' || c == 'x' || c == 'X') {
+			normalised = '*';
+			return true;
+		}
+		normalised = default;
+		return false;
 	}
 
 	/// <summary>Creates an exact-match mask from a valid <see cref="AccessCode"/>.</summary>
@@ -106,6 +123,9 @@ public readonly struct AccessMask : IEquatable<AccessMask> {
 	/// <inheritdoc />
 	public override int GetHashCode() => (Pattern ?? string.Empty).GetHashCode();
 
+	/// <summary>Returns whether two masks have identical patterns.</summary>
 	public static bool operator ==(AccessMask left, AccessMask right) => left.Equals(right);
+
+	/// <summary>Returns whether two masks differ.</summary>
 	public static bool operator !=(AccessMask left, AccessMask right) => !left.Equals(right);
 }

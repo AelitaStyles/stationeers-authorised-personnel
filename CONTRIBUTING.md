@@ -5,8 +5,8 @@
 - **New features or breaking changes**: open an issue first.
 
 ## Building & Testing
-- Follow [README.md](README.md#building).
-- Match existing code style; Release builds must pass with 0 warnings and 0 errors (`dotnet build Bureaucracy.csproj -c Release`).
+- Follow [README.md](README.md#build).
+- Match existing code style; Release builds must pass with 0 warnings and 0 errors (`dotnet build AuthorisedPersonnel.csproj -c Release`).
 - Test in-game (singleplayer, plus multiplayer and save/load where relevant).
 
 ## AI Policy

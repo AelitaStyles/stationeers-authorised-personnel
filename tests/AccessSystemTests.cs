@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using System.Linq;
-using Bureaucracy.Access;
+using AuthorisedPersonnel.Access;
 using Xunit;
 
-namespace Bureaucracy.Tests;
+namespace AuthorisedPersonnel.Tests;
 
+/// <summary>Unit tests for MkII access codes, wildcard masks, dual-code rules, and barcode encoding.</summary>
 public sealed class AccessSystemTests {
 	[Theory]
 	[InlineData("04-1337", 4, 1337, "04-1337")]
@@ -61,6 +62,30 @@ public sealed class AccessSystemTests {
 		Assert.False(none.IsSet);
 	}
 
+	[Theory]
+	[InlineData("04-123")]
+	[InlineData("04-12345")]
+	[InlineData("04-12A*")]
+	[InlineData("invalid")]
+	public void AccessMask_TryParse_RejectsInvalidPatterns(string input) {
+		Assert.False(AccessMask.TryParse(input, out AccessMask mask));
+		Assert.False(mask.IsSet);
+	}
+
+	[Fact]
+	public void AccessMask_Factories_BuildExpectedPatterns() {
+		AccessMask issuerMask = AccessMask.FromIssuer(4);
+		Assert.Equal("04-****", issuerMask.ToString());
+		Assert.True(issuerMask.Matches(AccessCode.FromParts(4, 9876)));
+		Assert.False(issuerMask.Matches(AccessCode.FromParts(5, 9876)));
+
+		AccessCode badge = AccessCode.FromParts(12, 345);
+		AccessMask exactMask = AccessMask.FromCode(badge);
+		Assert.Equal("12-0345", exactMask.ToString());
+		Assert.True(exactMask.Matches(badge));
+		Assert.False(exactMask.Matches(AccessCode.FromParts(12, 346)));
+	}
+
 	[Fact]
 	public void DeviceAccessRule_DualAdminAndUser_EnforcesPermissions() {
 		Assert.True(AccessMask.TryParse("01-00**", out AccessMask adminMask));
@@ -112,26 +137,23 @@ public sealed class AccessSystemTests {
 	}
 
 	[Fact]
-	public void BarcodePattern_IsDeterministicAndHasValidGuards() {
-		AccessCode a = AccessCode.FromParts(4, 1337);
-		AccessCode b = AccessCode.FromParts(4, 1338);
+	public void BarcodePattern_PharmacodeRoundTripsRange() {
+		AccessCode[] samples = {
+			new(0),
+			new(1),
+			AccessCode.FromParts(4, 1337),
+			AccessCode.FromParts(50, 0),
+			new(999999)
+		};
 
-		bool[] patA1 = BarcodePattern.Encode(a);
-		bool[] patA2 = BarcodePattern.Encode(a);
-		bool[] patB = BarcodePattern.Encode(b);
+		foreach (AccessCode sample in samples) {
+			bool[] bars = BarcodePattern.Encode(sample);
+			Assert.Equal(BarcodePattern.BarCount, bars.Length);
+			Assert.Equal(sample, BarcodePattern.Decode(bars));
+		}
 
-		Assert.Equal(BarcodePattern.ModuleCount, patA1.Length);
-		Assert.True(patA1.SequenceEqual(patA2));
-		Assert.False(patA1.SequenceEqual(patB));
-
-		// Start guard: 101
-		Assert.True(patA1[0]);
-		Assert.False(patA1[1]);
-		Assert.True(patA1[2]);
-
-		// End guard: 101
-		Assert.True(patA1[^3]);
-		Assert.False(patA1[^2]);
-		Assert.True(patA1[^1]);
+		bool[] a = BarcodePattern.Encode(AccessCode.FromParts(4, 1337));
+		bool[] b = BarcodePattern.Encode(AccessCode.FromParts(4, 1338));
+		Assert.False(a.SequenceEqual(b));
 	}
 }

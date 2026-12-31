@@ -2,24 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 using System;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Assets.Scripts;
 using Assets.Scripts.Objects;
-using Assets.Scripts.Objects.Electrical;
 using Assets.Scripts.Objects.Items;
-using Bureaucracy.Access;
-using Bureaucracy.Printer;
-using Bureaucracy.UI;
+using AuthorisedPersonnel.Access;
 using HarmonyLib;
 using Stationeers.ModKit;
-using Stationeers.UiKit;
-using TMPro;
 using UnityEngine;
-using UnityEngine.UI;
 
-namespace Bureaucracy.Compat;
+namespace AuthorisedPersonnel.Compat;
 
 /// <summary>
 /// Optional soft integration with <c>DelightfulDiegetics</c>.
@@ -29,183 +22,176 @@ namespace Bureaucracy.Compat;
 /// </summary>
 internal static class DelightfulDiegeticsCompat {
 	private const string AdapterTypeName = "DelightfulDiegetics.Cartridges.AccessControllerAdapter";
+	private const string AccessApiTypeName = "DelightfulDiegetics.Api.DiegeticAccessApi";
 
-	private static readonly AssemblyProbe Probe = new();
-	private static bool _isInstalled;
+	private static readonly SoftTypeProbe AdapterProbe = new(AdapterTypeName);
+	private static readonly SoftTypeProbe AccessApiProbe = new(AccessApiTypeName);
 	private static bool _patched;
+	private static bool _accessCallbacksRegistered;
 	private static FieldInfo _accessField;
 
-	private sealed class MkIIStripUi {
-		public TextMeshProUGUI SummaryLabel;
-		public Button EditButton;
-		public TextMeshProUGUI EditButtonLabel;
-	}
-
-	private static readonly ConditionalWeakTable<object, MkIIStripUi> StripByAdapter = new();
+	private static readonly ConditionalWeakTable<object, DelightfulDiegeticsStripView> StripByAdapter = new();
 
 	/// <summary>Whether <c>DelightfulDiegetics</c> is currently loaded in the AppDomain.</summary>
-	public static bool IsInstalled {
-		get {
-			Probe.ProbeIfNeeded(() => {
-				_isInstalled = SoftModCompat.TryFindType(AdapterTypeName, out _);
-			});
-			return _isInstalled;
-		}
-	}
+	public static bool IsInstalled => AdapterProbe.IsPresent;
 
-	/// <summary>Attempts to patch <c>DelightfulDiegetics</c>'s <c>AccessControllerAdapter</c> if loaded.</summary>
+	/// <summary>Attempts to patch <c>DelightfulDiegetics</c>'s <c>AccessControllerAdapter</c>, <c>FabricatorIdlePage</c>, and register access callbacks if loaded.</summary>
 	public static void TryPatch(Harmony harmony) {
+		TryRegisterAccessCallbacks();
+		DelightfulDiegeticsCheckpointCompat.TryRegister();
+		DelightfulDiegeticsPrinterCompat.TryPatch(harmony);
+
 		if (_patched || harmony == null || GameManager.IsBatchMode) {
 			return;
 		}
 
-		if (!SoftModCompat.TryFindType(AdapterTypeName, out Type adapterType)) {
+		if (!AdapterProbe.TryGetType(out Type adapterType)) {
 			return;
 		}
 
 		try {
-			_accessField = AccessTools.Field(adapterType, "_access");
-			MethodInfo buildScreen = AccessTools.Method(adapterType, "BuildScreen", new[] { typeof(RectTransform) });
-			MethodInfo refresh = AccessTools.Method(adapterType, "Refresh");
-
-			if (_accessField == null || buildScreen == null || refresh == null) {
-				BureaucracyPlugin.Log?.LogWarning("DelightfulDiegetics AccessControllerAdapter shape changed; skipping soft UI patch.");
+			if (!TryResolveAdapterMembers(adapterType, out FieldInfo accessField, out MethodInfo buildScreen, out MethodInfo refresh)) {
+				AuthorisedPersonnelPlugin.Log?.LogWarning("DelightfulDiegetics AccessControllerAdapter shape changed; skipping soft UI patch.");
 				return;
 			}
 
-			bool okBuild = SoftModCompat.TryPatch(
-				harmony,
-				typeof(DelightfulDiegeticsCompat),
-				buildScreen,
-				postfix: nameof(BuildScreen_Postfix),
-				logWarning: msg => BureaucracyPlugin.Log?.LogWarning(msg)
-			);
-			bool okRefresh = SoftModCompat.TryPatch(
-				harmony,
-				typeof(DelightfulDiegeticsCompat),
-				refresh,
-				postfix: nameof(Refresh_Postfix),
-				logWarning: msg => BureaucracyPlugin.Log?.LogWarning(msg)
-			);
-			if (!okBuild || !okRefresh) {
+			_accessField = accessField;
+			if (!AttachAdapterPatches(harmony, buildScreen, refresh)) {
 				return;
 			}
 
 			_patched = true;
-			_isInstalled = true;
-			BureaucracyPlugin.Log?.LogInfo("Integrated Bureaucracy MkII Access controls into DelightfulDiegetics AccessController.");
+			AuthorisedPersonnelPlugin.Log?.LogInfo("Integrated AuthorisedPersonnel MkII Access controls into DelightfulDiegetics AccessController.");
 		} catch (Exception ex) {
-			BureaucracyPlugin.Log?.LogWarning($"Failed to patch DelightfulDiegetics compat: {ex.Message}");
+			AuthorisedPersonnelPlugin.Log?.LogWarning($"Failed to patch DelightfulDiegetics compat: {ex.Message}");
 		}
 	}
 
+	/// <summary>Resets patch state on plugin shutdown so a subsequent reload can re-attach cleanly.</summary>
+	public static void Reset() {
+		ClearAccessCallbacks();
+		DelightfulDiegeticsCheckpointCompat.Reset();
+		DelightfulDiegeticsLabellerCompat.Reset();
+		DelightfulDiegeticsPrinterCompat.Reset();
+		_patched = false;
+		_accessCallbacksRegistered = false;
+		_accessField = null;
+		AdapterProbe.Dispose();
+		AccessApiProbe.Dispose();
+	}
+
+	/// <summary>Registers AuthorisedPersonnel's MkII Admin/User checks with <c>DelightfulDiegetics.Api.DiegeticAccessApi</c>.</summary>
+	private static void TryRegisterAccessCallbacks() {
+		if (_accessCallbacksRegistered || !AccessApiProbe.TryGetType(out Type apiType)) {
+			return;
+		}
+
+		try {
+			MethodInfo register = AccessTools.Method(apiType, "RegisterCallbacks", new[] {
+				typeof(Func<Thing, bool>),
+				typeof(Func<Thing, Thing, bool>),
+				typeof(Func<Thing, Thing, bool>)
+			});
+			if (register == null) {
+				return;
+			}
+
+			register.Invoke(null, new object[] {
+				(Func<Thing, bool>)DeviceLockRegistry.HasMkIILock,
+				(Func<Thing, Thing, bool>)DeviceLockRegistry.CanOperate,
+				(Func<Thing, Thing, bool>)DeviceLockRegistry.CanAdminister
+			});
+
+			MethodInfo registerEditor = AccessTools.Method(apiType, "RegisterMaskEditorCallbacks", new[] {
+				typeof(Func<Thing, (string, string)>),
+				typeof(Func<Thing, Thing, string, string, string>),
+				typeof(Func<Thing, bool, string>),
+				typeof(Func<Thing, string>)
+			});
+			registerEditor?.Invoke(null, new object[] {
+				(Func<Thing, (string, string)>)DelightfulDiegeticsStripPresenter.GetDeviceMasks,
+				(Func<Thing, Thing, string, string, string>)DelightfulDiegeticsStripPresenter.TrySetDeviceMasks,
+				(Func<Thing, bool, string>)DelightfulDiegeticsStripPresenter.GetHeldCardMask,
+				(Func<Thing, string>)DelightfulDiegeticsStripPresenter.DescribeDeviceLockSummary
+			});
+
+			_accessCallbacksRegistered = true;
+			AuthorisedPersonnelPlugin.Log?.LogInfo("Registered AuthorisedPersonnel Admin/User clearance provider with DelightfulDiegetics.");
+		} catch (Exception ex) {
+			AuthorisedPersonnelPlugin.Log?.LogWarning($"Failed to register DiegeticAccessApi callbacks: {ex.Message}");
+		}
+	}
+
+	/// <summary>Clears registered access callbacks on shutdown so DelightfulDiegetics reverts cleanly.</summary>
+	private static void ClearAccessCallbacks() {
+		if (!_accessCallbacksRegistered || !AccessApiProbe.TryGetType(out Type apiType)) {
+			return;
+		}
+		try {
+			MethodInfo clear = AccessTools.Method(apiType, "ClearCallbacks", Type.EmptyTypes);
+			clear?.Invoke(null, null);
+		} catch {
+			// Ignore during teardown.
+		}
+	}
+
+	/// <summary>Resolves the reflection handles required on <c>AccessControllerAdapter</c>.</summary>
+	private static bool TryResolveAdapterMembers(
+		Type adapterType,
+		out FieldInfo accessField,
+		out MethodInfo buildScreen,
+		out MethodInfo refresh
+	) {
+		accessField = AccessTools.Field(adapterType, "_access");
+		buildScreen = AccessTools.Method(adapterType, "BuildScreen", new[] { typeof(RectTransform) });
+		refresh = AccessTools.Method(adapterType, "Refresh");
+		return accessField != null && buildScreen != null && refresh != null;
+	}
+
+	/// <summary>Attaches Harmony postfixes to <c>BuildScreen</c> and <c>Refresh</c>.</summary>
+	private static bool AttachAdapterPatches(Harmony harmony, MethodInfo buildScreen, MethodInfo refresh) {
+		bool okBuild = SoftModCompat.TryPatch(
+			harmony,
+			typeof(DelightfulDiegeticsCompat),
+			buildScreen,
+			postfix: nameof(BuildScreen_Postfix),
+			logWarning: msg => AuthorisedPersonnelPlugin.Log?.LogWarning(msg)
+		);
+		bool okRefresh = SoftModCompat.TryPatch(
+			harmony,
+			typeof(DelightfulDiegeticsCompat),
+			refresh,
+			postfix: nameof(Refresh_Postfix),
+			logWarning: msg => AuthorisedPersonnelPlugin.Log?.LogWarning(msg)
+		);
+		return okBuild && okRefresh;
+	}
+
+	/// <summary>Appends the MkII readout and edit button strip to Delightful Diegetics' Access Controller screen.</summary>
 	private static void BuildScreen_Postfix(object __instance, RectTransform content) {
 		if (__instance == null || content == null || _accessField == null) {
 			return;
 		}
 
 		AccessController controller = _accessField.GetValue(__instance) as AccessController;
-		if (controller == null) {
+		if (!controller.IsAlive()) {
 			return;
 		}
 
-		GameObject strip = UiPrimitives.CreateChild(
-			content, "BureaucracyMkIIStrip", typeof(RectTransform), typeof(Image), typeof(HorizontalLayoutGroup), typeof(LayoutElement));
-		UiPrimitives.ConfigureSlicedImage(strip.GetComponent<Image>(), ScreenAssets.FramedWell, Color.white, raycastTarget: false);
-		UiPrimitives.ConfigureHorizontalLayout(
-			strip.GetComponent<HorizontalLayoutGroup>(), spacing: 6f, padding: new RectOffset(8, 8, 5, 5), expandWidth: false, expandHeight: false, alignment: TextAnchor.MiddleLeft);
-		UiPrimitives.SetFixedHeight(strip.GetComponent<LayoutElement>(), 34f, flexibleWidth: 1f);
-
-		TextMeshProUGUI summary = UiPrimitives.CreateLabel(strip.transform, "MKII: UNLOCKED", 10.5f, ScreenTheme.TextMuted, FontStyles.Bold);
-		summary.enableWordWrapping = false;
-		LayoutElement sumLe = summary.gameObject.AddComponent<LayoutElement>();
-		sumLe.flexibleWidth = 1f;
-		sumLe.preferredHeight = 22f;
-
-		Button editBtn = ScreenButtonBuilder.Create(strip.transform, "MKII LOCK", () => OnEditClicked(controller), width: 88f, height: 24f);
-		TextMeshProUGUI editLbl = editBtn.GetComponentInChildren<TextMeshProUGUI>();
-
 		StripByAdapter.Remove(__instance);
-		StripByAdapter.Add(__instance, new MkIIStripUi {
-			SummaryLabel = summary,
-			EditButton = editBtn,
-			EditButtonLabel = editLbl
-		});
+		StripByAdapter.Add(
+			__instance,
+			new DelightfulDiegeticsStripView(content, () => DelightfulDiegeticsStripPresenter.OpenModalForScannedTarget(controller))
+		);
 	}
 
+	/// <summary>Updates the injected MkII readout and edit button state when the adapter refreshes.</summary>
 	private static void Refresh_Postfix(object __instance) {
-		if (__instance == null || _accessField == null || !StripByAdapter.TryGetValue(__instance, out MkIIStripUi ui)) {
+		if (__instance == null || _accessField == null || !StripByAdapter.TryGetValue(__instance, out DelightfulDiegeticsStripView view)) {
 			return;
 		}
 
 		AccessController controller = _accessField.GetValue(__instance) as AccessController;
-		if (controller == null) {
-			return;
-		}
-
-		Thing target = controller.ScannedThing;
-		if (!target.IsAlive()) {
-			ui.SummaryLabel.text = "MKII: NO TARGET";
-			ui.SummaryLabel.color = ScreenTheme.TextMuted;
-			ui.EditButton.interactable = false;
-			if (ui.EditButtonLabel != null) {
-				ui.EditButtonLabel.text = "MKII LOCK";
-			}
-			return;
-		}
-
-		if (target is SecurityPrinter printer) {
-			SecurityPrinterCardConfig cfg = SecurityPrinterConfigStore.Get(printer.ReferenceId);
-			ui.SummaryLabel.text = $"STAMP: {cfg.Code}";
-			ui.SummaryLabel.color = ScreenTheme.VariantSuccess;
-			ui.EditButton.interactable = true;
-			if (ui.EditButtonLabel != null) {
-				ui.EditButtonLabel.text = "CARD CFG";
-			}
-			return;
-		}
-
-		if (!target.HasAccessState) {
-			ui.SummaryLabel.text = "MKII: N/A";
-			ui.SummaryLabel.color = ScreenTheme.TextMuted;
-			ui.EditButton.interactable = false;
-			if (ui.EditButtonLabel != null) {
-				ui.EditButtonLabel.text = "MKII LOCK";
-			}
-			return;
-		}
-
-		DeviceAccessRule rule = DeviceLockRegistry.GetRule(target);
-		if (!rule.HasLock) {
-			ui.SummaryLabel.text = "MKII: OPEN";
-			ui.SummaryLabel.color = ScreenTheme.TextMuted;
-		} else {
-			ui.SummaryLabel.text = $"A:{rule.AdminMask} U:{rule.UserMask}";
-			ui.SummaryLabel.color = UiTheme.AccentOrange;
-		}
-
-		ui.EditButton.interactable = true;
-		if (ui.EditButtonLabel != null) {
-			ui.EditButtonLabel.text = "MKII LOCK";
-		}
-	}
-
-	private static void OnEditClicked(AccessController controller) {
-		if (!controller.IsAlive()) {
-			return;
-		}
-		Thing target = controller.ScannedThing;
-		if (!target.IsAlive()) {
-			return;
-		}
-
-		if (target is SecurityPrinter printer) {
-			SecurityPrinterConfigModal.Show(printer);
-			return;
-		}
-
-		if (target.HasAccessState) {
-			DeviceLockModal.Show(target, controller.Tablet?.RootParentHuman);
-		}
+		DelightfulDiegeticsStripPresenter.Refresh(view, controller);
 	}
 }

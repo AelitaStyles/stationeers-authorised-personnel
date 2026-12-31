@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text;
-using Assets.Scripts;
+using Assets.Scripts.Networking;
 using Assets.Scripts.Objects.Motherboards;
-using Bureaucracy.Access;
-using Bureaucracy.Networking;
+using AuthorisedPersonnel.Access;
+using AuthorisedPersonnel.Networking;
+using Stationeers.ModKit;
 using UnityEngine;
 
-namespace Bureaucracy.Items;
+namespace AuthorisedPersonnel.Items;
 
 /// <summary>
 /// Rewritable spoof card driven by an <see cref="Assets.Scripts.Objects.Items.AdvancedTablet"/>
@@ -16,12 +17,29 @@ namespace Bureaucracy.Items;
 /// Visibly distinct from corporate MkII cards (no barcode strip).
 /// </summary>
 public class AccessCardCracker : AccessCardMkII {
-	private volatile bool _syncPending;
-	private float _lastSyncTime;
 	private const float MinBroadcastIntervalSeconds = 0.75f;
+
+	private static readonly MainThreadFlushQueue<long> PendingSyncCards = new(MinBroadcastIntervalSeconds);
 
 	/// <inheritdoc />
 	protected override bool ShowBarcodeDecal => false;
+
+	/// <summary>Flushes throttled IC10 card code updates to multiplayer clients on the Unity main thread.</summary>
+	internal static void FlushPendingSyncs() {
+		if (!NetworkManager.IsServer) {
+			return;
+		}
+		PendingSyncCards.Flush(Time.unscaledTime, static cardId => {
+			if (ThingLifetime.TryFindAlive(cardId, out AccessCardCracker card)) {
+				AuthorisedPersonnelNetwork.BroadcastCardData(card);
+			}
+		});
+	}
+
+	/// <summary>Clears any queued IC10 card syncs on world teardown or shutdown.</summary>
+	internal static void ResetPendingSyncs() {
+		PendingSyncCards.Clear();
+	}
 
 	/// <inheritdoc />
 	public override bool CanLogicWrite(LogicType logicType) {
@@ -34,31 +52,22 @@ public class AccessCardCracker : AccessCardMkII {
 	/// <inheritdoc />
 	public override void SetLogicValue(LogicType logicType, double value) {
 		if (logicType == LogicType.Setting) {
-			int clamped = Stationeers.ModKit.LogicValueHelper.ClampToInt(value, AccessCode.MinValue, AccessCode.MaxValue);
+			int clamped = LogicValueHelper.ClampToInt(value, AccessCode.MinValue, AccessCode.MaxValue);
 
-			// Simulation/IC10 may execute off the main thread: update fields and defer broadcast to Update().
+			// Simulation/IC10 may execute off the main thread: update fields and queue main-thread MP sync.
 			SetCardData(new AccessCode(clamped), expiryDay: 0, broadcast: false);
-			_syncPending = true;
+			if (ReferenceId > 0) {
+				PendingSyncCards.Enqueue(ReferenceId);
+			}
 			return;
 		}
 		base.SetLogicValue(logicType, value);
 	}
 
 	/// <inheritdoc />
-	protected override void Update() {
-		base.Update();
-		if (_syncPending && GameManager.RunSimulation && Time.unscaledTime - _lastSyncTime >= MinBroadcastIntervalSeconds) {
-			_syncPending = false;
-			_lastSyncTime = Time.unscaledTime;
-			BureaucracyNetwork.BroadcastCardData(this);
-		}
-	}
-
-	/// <inheritdoc />
 	public override StringBuilder GetExtendedText() {
 		StringBuilder sb = new();
-		sb.AppendLine("Rewritable Spoof Card");
-		sb.AppendLine($"Loaded ID: {CardCode}");
+		sb.AppendLine($"ID: {CardCode}");
 		return sb;
 	}
 }
